@@ -2,14 +2,14 @@
   "name": "snow-duel-telegram",
   "version": "1.0.0",
   "description": "Snow Duel: Telegram Mini App, bot and live duel server in one small Node service",
-  "main": "server/index.js",
+  "main": "index.js",
   "type": "commonjs",
   "private": true,
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
-    "start": "node server/index.js",
-    "dev": "node --env-file=.env server/index.js",
-    "test": "node server/test/duel-test.js"
+    "start": "node index.js"
   },
   "dependencies": {
     "grammy": "^1.48.0",
