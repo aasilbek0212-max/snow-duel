@@ -1,0 +1,54 @@
+/* Starts the server on a free port with a fake token and plays a duel handshake with simulated phones. Run: npm test */
+'use strict';
+const { spawn } = require('child_process');
+const path = require('path');
+const WebSocket = require('ws');
+const { signInitData } = require('../auth');
+const TOKEN = '123456:TEST-token-for-local-checks';
+const PORT = 18000 + Math.floor(Math.random() * 1000);
+const srv = spawn(process.execPath, [path.join(__dirname, '..', 'index.js')], { env: { ...process.env, BOT_TOKEN: TOKEN, PORT: String(PORT), PUBLIC_URL: '', DATA_FILE: '/tmp/sd-test-store.json', SKIP_BOT: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
+let log = ''; srv.stdout.on('data', d => log += d); srv.stderr.on('data', d => log += d);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const initData = (id, name) => signInitData({ auth_date: String(Math.floor(Date.now() / 1000)), query_id: 'AAA' + id, user: { id, first_name: name, language_code: 'uz' } }, TOKEN);
+function client(name) {
+  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`); const inbox = [];
+  const c = { ws, inbox, name, send: m => ws.send(JSON.stringify(m)), async wait(t, ms = 3000) { const end = Date.now() + ms; while (Date.now() < end) { const i = inbox.findIndex(m => m.t === t); if (i >= 0) return inbox.splice(i, 1)[0]; await sleep(10); } throw new Error(name + ' waited for ' + t + ', got ' + JSON.stringify(inbox)); } };
+  ws.on('message', d => inbox.push(JSON.parse(d)));
+  c.open = new Promise((ok, no) => { ws.on('open', ok); ws.on('error', no); });
+  return c;
+}
+let passed = 0; const ok = (cond, msg) => { if (!cond) throw new Error('FAIL: ' + msg); passed++; console.log('  ✓ ' + msg); };
+(async () => {
+  for (let i = 0; i < 50 && !/running on port/.test(log); i++) await sleep(100);
+  const A = client('A'), B = client('B'), C = client('C'), X = client('X');
+  await Promise.all([A.open, B.open, C.open, X.open]);
+  X.send({ t: 'hello', initData: initData(9, 'Bad').replace(/hash=[a-f0-9]+/, 'hash=' + '0'.repeat(64)) });
+  ok((await X.wait('err')).e === 'auth', 'a fake Telegram signature is refused');
+  A.send({ t: 'hello', initData: initData(1, 'Aziz'), nick: 'Aziz' }); await A.wait('hi');
+  B.send({ t: 'hello', initData: initData(2, 'Malika'), nick: 'Malika' }); await B.wait('hi');
+  C.send({ t: 'hello', initData: initData(3, 'Timur'), nick: 'Timur' }); await C.wait('hi');
+  ok(true, 'real signed Telegram data is accepted');
+  B.send({ t: 'join', code: 'ZZZZZ', create: false }); ok((await B.wait('err')).e === 'none', 'joining a code that does not exist says so');
+  A.send({ t: 'create' }); const ra = await A.wait('room'); ok(/^[A-Z2-9]{5}$/.test(ra.code) && ra.host, 'host creates room ' + ra.code);
+  B.send({ t: 'join', code: ra.code }); const rb = await B.wait('room');
+  ok(rb.peers.length === 2 && !rb.host && rb.peers[0].nm === 'Aziz', 'guest joins and sees the host');
+  ok((await A.wait('peer+')).nm === 'Malika', 'host is told the guest arrived');
+  A.send({ t: 'p', d: { st: 'play', go: 1, seed: 42, hp: 100 } });
+  const pb = await B.wait('p'); ok(pb.d.seed === 42 && pb.peer === ra.you, 'presence patches are relayed to the other phone');
+  B.send({ t: 'emo', k: 'tea' }); ok((await A.wait('emo')).k === 'tea', 'kind emotes are relayed');
+  B.send({ t: 'emo', k: 'rude-word' }); await sleep(200); ok(!A.inbox.some(m => m.t === 'emo'), 'unknown emotes are dropped');
+  C.send({ t: 'join', code: ra.code }); const rc = await C.wait('room'); ok(rc.watch === true, 'a third person joins as a watcher');
+  await A.wait('peer+'); await B.wait('peer+');
+  A.send({ t: 'p', d: { hp: 77 } }); ok((await C.wait('p')).d.hp === 77, 'watchers see the duel');
+  C.send({ t: 'p', d: { hp: 1 } }); await sleep(150); ok(!A.inbox.some(m => m.t === 'p'), 'watchers cannot change the duel');
+  for (let i = 0; i < 120; i++) A.send({ t: 'p', d: { n: i } });
+  await sleep(300); const got = B.inbox.filter(m => m.t === 'p').length; ok(got <= 60, 'flooding is limited (' + got + ' of 120 passed)');
+  A.send({ t: 'res', mid: 'm1', w: 0, s: [2, 1] }); B.send({ t: 'res', mid: 'm1', w: 0, s: [2, 1] }); await sleep(100);
+  A.ws.close(); ok((await B.wait('peer-', 3000)) && (await B.wait('host')), 'when the host leaves, the guest becomes host');
+  const h = await (await fetch(`http://127.0.0.1:${PORT}/health`)).json(); ok(h.ok, 'health check answers');
+  const page = await fetch(`http://127.0.0.1:${PORT}/`); ok(page.status === 200 && /Snow Duel/.test(await page.text()), 'the Mini App page is served');
+  ok((await fetch(`http://127.0.0.1:${PORT}/src/app.js`)).status === 404, 'source folder is not served');
+  ok((await fetch(`http://127.0.0.1:${PORT}/..%2fpackage.json`)).status === 404, 'files outside the app are not served');
+  console.log(`\nAll ${passed} checks passed.`);
+  srv.kill(); process.exit(0);
+})().catch(e => { console.error(e.message); console.error(log); srv.kill(); process.exit(1); });
